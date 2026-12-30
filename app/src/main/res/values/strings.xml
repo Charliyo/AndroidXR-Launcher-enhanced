@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aura XR Launcher</string>
+    <string name="accessibility_description">Detects double-tap of the XREAL Aura glasses Home button to open Aura XR Launcher and tracks open/minimised apps for the top dock.</string>
+</resources>
