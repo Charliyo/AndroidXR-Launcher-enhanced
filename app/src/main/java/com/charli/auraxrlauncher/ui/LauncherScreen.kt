@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.charli.auraxrlauncher.adb.AutoWifiAdbManager
 import com.charli.auraxrlauncher.data.AppStateRepository
 import com.charli.auraxrlauncher.data.LauncherLogic
 import com.charli.auraxrlauncher.model.DockAppStatus
@@ -499,6 +500,176 @@ private fun SettingsDrawer(
             fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
         )
+
+        AutoWifiAdbSection()
+    }
+}
+
+@Composable
+private fun AutoWifiAdbSection() {
+    val context = LocalContext.current
+    val autoEnabled by AutoWifiAdbManager.enabled.collectAsState()
+    val disableUntrusted by AutoWifiAdbManager.disableOnUntrusted.collectAsState()
+    val trustedSsids by AutoWifiAdbManager.trustedSsids.collectAsState()
+    val currentSsid by AutoWifiAdbManager.currentSsid.collectAsState()
+    val isTrusted by AutoWifiAdbManager.isCurrentSsidTrusted.collectAsState()
+    val hasWriteSecure by AutoWifiAdbManager.hasWriteSecureSettings.collectAsState()
+    val hasLoc by AutoWifiAdbManager.hasFineLocation.collectAsState()
+    val adbWifiOn by AutoWifiAdbManager.adbWifiEnabledState.collectAsState()
+    val lastStatus by AutoWifiAdbManager.lastStatusLog.collectAsState()
+
+    var newSsidText by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(LauncherTheme.SurfaceGlass)
+            .border(1.dp, LauncherTheme.CardBorder, RoundedCornerShape(10.dp))
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "Auto Wireless ADB (Trusted Home Wi-Fi)",
+            color = LauncherTheme.TextPrimary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ControlPill(
+                label = if (autoEnabled) "Auto ADB: ON" else "Auto ADB: OFF",
+                active = autoEnabled,
+                onClick = { AutoWifiAdbManager.setEnabled(context, !autoEnabled) },
+            )
+            ControlPill(
+                label = if (disableUntrusted) "Off on Untrusted: ON" else "Off on Untrusted: OFF",
+                active = disableUntrusted,
+                onClick = { AutoWifiAdbManager.setDisableOnUntrusted(context, !disableUntrusted) },
+            )
+            ControlPill(
+                label = "Re-check Now",
+                active = false,
+                onClick = { AutoWifiAdbManager.evaluateNow(context) },
+            )
+            if (currentSsid != null && !isTrusted) {
+                ControlPill(
+                    label = "+ Add '$currentSsid'",
+                    active = false,
+                    onClick = { AutoWifiAdbManager.addTrustedSsid(context, currentSsid!!) },
+                )
+            }
+            ControlPill(
+                label = "Reset Defaults",
+                active = false,
+                onClick = { AutoWifiAdbManager.resetDefaultSsids(context) },
+            )
+        }
+
+        Text(
+            text = "Wi-Fi: ${currentSsid ?: "None"} (${if (currentSsid == null) "-" else if (isTrusted) "Trusted" else "Untrusted"})" +
+                " • ADB Wi-Fi: ${if (adbWifiOn) "ON" else "OFF"}" +
+                " • Sec ${if (hasWriteSecure) "✓" else "✗"} / Loc ${if (hasLoc) "✓" else "✗"}",
+            color = if (isTrusted) LauncherTheme.OpenGreen else LauncherTheme.TextSecondary,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        Text(
+            text = lastStatus,
+            color = LauncherTheme.TextSecondary,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+
+        // Whitelist chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            trustedSsids.forEach { ssid ->
+                val activeMatch = currentSsid != null && currentSsid.equals(ssid, ignoreCase = true)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (activeMatch) LauncherTheme.OpenGreen.copy(alpha = 0.16f) else LauncherTheme.CardBg)
+                        .border(
+                            1.dp,
+                            if (activeMatch) LauncherTheme.OpenGreen.copy(alpha = 0.7f) else LauncherTheme.CardBorder,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = ssid,
+                        color = LauncherTheme.TextPrimary,
+                        fontSize = 10.5.sp,
+                    )
+                    Text(
+                        text = "×",
+                        color = LauncherTheme.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable {
+                            AutoWifiAdbManager.removeTrustedSsid(context, ssid)
+                        },
+                    )
+                }
+            }
+        }
+
+        // Inline add SSID input
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(LauncherTheme.DockBg)
+                    .border(1.dp, LauncherTheme.CardBorder, RoundedCornerShape(7.dp))
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (newSsidText.isEmpty()) {
+                    Text(
+                        text = "Add trusted Wi-Fi SSID...",
+                        color = LauncherTheme.TextSecondary,
+                        fontSize = 11.sp,
+                    )
+                }
+                BasicTextField(
+                    value = newSsidText,
+                    onValueChange = { newSsidText = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = LauncherTheme.TextPrimary, fontSize = 11.sp),
+                    cursorBrush = SolidColor(LauncherTheme.AccentBlue),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            ControlPill(
+                label = "Add",
+                active = false,
+                enabled = newSsidText.isNotBlank(),
+                onClick = {
+                    AutoWifiAdbManager.addTrustedSsid(context, newSsidText)
+                    newSsidText = ""
+                },
+            )
+        }
     }
 }
 

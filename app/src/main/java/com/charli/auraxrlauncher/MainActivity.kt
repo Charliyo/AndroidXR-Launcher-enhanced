@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.charli.auraxrlauncher.adb.AutoWifiAdbManager
 import com.charli.auraxrlauncher.data.AppStateRepository
 import com.charli.auraxrlauncher.model.GridDensity
 import com.charli.auraxrlauncher.model.SortOrder
@@ -43,6 +44,8 @@ class MainActivity : ComponentActivity() {
         AppStateRepository.loadServicePrefs(this)
         AppStateRepository.refreshInstalledApps(this)
         AppStateRepository.refreshUsageStats(this)
+        AutoWifiAdbManager.loadPrefs(this)
+        AutoWifiAdbManager.evaluateNow(this)
 
         var sortOrder by mutableStateOf(
             runCatching {
@@ -109,6 +112,8 @@ class MainActivity : ComponentActivity() {
         AppStateRepository.isLauncherVisible.value = true
         AppStateRepository.refreshUsageStats(this)
         AppStateRepository.refreshInstalledApps(this)
+        AutoWifiAdbManager.loadPrefs(this)
+        AutoWifiAdbManager.evaluateNow(this)
     }
 
     override fun onPause() {

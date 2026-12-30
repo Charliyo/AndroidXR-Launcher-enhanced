@@ -29,9 +29,13 @@ Write-Host "Installing APK..."
 & $adb -s $Device install -r $apk
 if ($LASTEXITCODE -ne 0) { throw "adb install failed" }
 
-Write-Host "Granting restricted settings & usage stats appops..."
+Write-Host "Granting restricted settings, usage stats, and auto-ADB permissions..."
 & $adb -s $Device shell "appops set com.charli.auraxrlauncher ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null || true"
 & $adb -s $Device shell "appops set com.charli.auraxrlauncher GET_USAGE_STATS allow 2>/dev/null || true"
+& $adb -s $Device shell "pm grant com.charli.auraxrlauncher android.permission.WRITE_SECURE_SETTINGS"
+& $adb -s $Device shell "pm grant com.charli.auraxrlauncher android.permission.ACCESS_FINE_LOCATION"
+& $adb -s $Device shell "pm grant com.charli.auraxrlauncher android.permission.ACCESS_COARSE_LOCATION"
+& $adb -s $Device shell "pm grant com.charli.auraxrlauncher android.permission.ACCESS_BACKGROUND_LOCATION"
 
 $svc = "com.charli.auraxrlauncher/com.charli.auraxrlauncher.service.DoubleTapHomeService"
 $existing = (& $adb -s $Device shell "settings get secure enabled_accessibility_services").Trim()

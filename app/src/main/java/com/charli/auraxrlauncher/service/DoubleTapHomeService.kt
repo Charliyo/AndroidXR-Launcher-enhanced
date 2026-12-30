@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import com.charli.auraxrlauncher.MainActivity
+import com.charli.auraxrlauncher.adb.AutoWifiAdbManager
 import com.charli.auraxrlauncher.data.AppStateRepository
 
 class DoubleTapHomeService : AccessibilityService() {
@@ -44,17 +45,22 @@ class DoubleTapHomeService : AccessibilityService() {
         }
 
         refreshOpenWindows()
+        AutoWifiAdbManager.loadPrefs(this)
+        AutoWifiAdbManager.registerWifiMonitor(this)
+        AutoWifiAdbManager.evaluateNow(this)
         Log.i(TAG, "DoubleTapHomeService connected (mode=${detector.interceptMode}, window=${detector.doubleTapWindowMs}ms)")
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         handler.removeCallbacks(pendingSingleTapRunnable)
+        AutoWifiAdbManager.unregisterWifiMonitor(this)
         AppStateRepository.doubleTapServiceConnected.value = false
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         handler.removeCallbacks(pendingSingleTapRunnable)
+        AutoWifiAdbManager.unregisterWifiMonitor(this)
         AppStateRepository.doubleTapServiceConnected.value = false
         super.onDestroy()
     }
