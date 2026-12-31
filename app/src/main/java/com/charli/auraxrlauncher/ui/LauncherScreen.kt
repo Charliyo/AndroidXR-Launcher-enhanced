@@ -63,6 +63,8 @@ fun LauncherScreen(
     onSortOrderChange: (SortOrder) -> Unit,
     gridDensity: GridDensity,
     onGridDensityChange: (GridDensity) -> Unit,
+    laserEnabled: Boolean = false,
+    onLaserToggle: () -> Unit = {},
     onLaunchApp: (String) -> Unit,
     onRefreshApps: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -195,6 +197,12 @@ fun LauncherScreen(
                 label = "Grid: ${gridDensity.label}",
                 active = gridDensity == GridDensity.DENSE_6X6,
                 onClick = { onGridDensityChange(gridDensity.toggle()) },
+            )
+
+            ControlPill(
+                label = if (laserEnabled) "Laser ON" else "Laser",
+                active = laserEnabled,
+                onClick = onLaserToggle,
             )
 
             val statusColor = if (serviceConnected) LauncherTheme.OpenGreen else LauncherTheme.WarningAmber
