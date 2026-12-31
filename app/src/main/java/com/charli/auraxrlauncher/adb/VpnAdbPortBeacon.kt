@@ -41,10 +41,16 @@ object VpnAdbPortBeacon {
     private var currentTlsPort: Int = -1
 
     @Volatile
+    private var lastResolvedMs: Long = 0L
+
+    @Volatile
     private var nsdManager: NsdManager? = null
 
     @Volatile
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+
+    @Volatile
+    private var lastRestartMs: Long = 0L
 
     @Synchronized
     fun start(context: Context, vpnIp: String) {
@@ -91,6 +97,11 @@ object VpnAdbPortBeacon {
                     runCatching {
                         val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII))
                         reader.readLine()
+                    }
+                    val ageMs = if (lastResolvedMs > 0L) (System.currentTimeMillis() - lastResolvedMs) else Long.MAX_VALUE
+                    if (currentTlsPort <= 0 || ageMs > 20_000L) {
+                        restartNsdDiscovery(appContext)
+                        Thread.sleep(600L)
                     }
                     val adbWifi = runCatching {
                         Settings.Global.getInt(appContext.contentResolver, SETTING_ADB_WIFI_ENABLED, 0)
@@ -172,6 +183,7 @@ object VpnAdbPortBeacon {
                             override fun onServiceResolved(info: NsdServiceInfo) {
                                 if (info.port > 0) {
                                     currentTlsPort = info.port
+                                    lastResolvedMs = System.currentTimeMillis()
                                     Log.i(TAG, "VpnAdbPortBeacon discovered ADB TLS port=$currentTlsPort")
                                 }
                             }
@@ -183,7 +195,9 @@ object VpnAdbPortBeacon {
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                // Keep last resolved port briefly unless overwritten by a new one.
+                currentTlsPort = -1
+                lastResolvedMs = 0L
+                Log.i(TAG, "VpnAdbPortBeacon cleared lost ADB TLS service; will re-discover")
             }
         }
         runCatching {
@@ -192,6 +206,15 @@ object VpnAdbPortBeacon {
         }.onFailure {
             Log.w(TAG, "Failed to start NSD discovery for $SERVICE_TYPE", it)
         }
+    }
+
+    @Synchronized
+    private fun restartNsdDiscovery(context: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastRestartMs < 3_000L) return
+        lastRestartMs = now
+        stopNsdDiscovery()
+        startNsdDiscovery(context)
     }
 
     private fun stopNsdDiscovery() {
