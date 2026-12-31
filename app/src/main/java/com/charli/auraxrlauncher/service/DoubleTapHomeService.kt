@@ -12,6 +12,8 @@ import android.view.accessibility.AccessibilityWindowInfo
 import com.charli.auraxrlauncher.MainActivity
 import com.charli.auraxrlauncher.adb.AutoWifiAdbManager
 import com.charli.auraxrlauncher.data.AppStateRepository
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class DoubleTapHomeService : AccessibilityService() {
 
@@ -23,6 +25,12 @@ class DoubleTapHomeService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val detector = DoubleTapDetector()
+    private val windowRefreshExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "AuraXRWindowRefresh").apply { isDaemon = true }
+    }
+    private val windowRefreshCoalescer = WindowRefreshCoalescer(windowRefreshExecutor) {
+        performWindowRefresh()
+    }
     private val pendingSingleTapRunnable = Runnable {
         Log.i(TAG, "Single-tap timeout elapsed -> dispatch GLOBAL_ACTION_HOME")
         performGlobalAction(GLOBAL_ACTION_HOME)
@@ -53,6 +61,8 @@ class DoubleTapHomeService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         handler.removeCallbacks(pendingSingleTapRunnable)
+        windowRefreshCoalescer.close()
+        windowRefreshExecutor.shutdownNow()
         AutoWifiAdbManager.unregisterWifiMonitor(this)
         AppStateRepository.doubleTapServiceConnected.value = false
         return super.onUnbind(intent)
@@ -60,6 +70,8 @@ class DoubleTapHomeService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(pendingSingleTapRunnable)
+        windowRefreshCoalescer.close()
+        windowRefreshExecutor.shutdownNow()
         AutoWifiAdbManager.unregisterWifiMonitor(this)
         AppStateRepository.doubleTapServiceConnected.value = false
         super.onDestroy()
@@ -132,12 +144,19 @@ class DoubleTapHomeService : AccessibilityService() {
     }
 
     private fun refreshOpenWindows() {
+        windowRefreshCoalescer.requestRefresh()
+    }
+
+    private fun performWindowRefresh() {
         val open = runCatching {
             val pkgs = mutableSetOf<String>()
             val windowList = windows ?: return@runCatching pkgs
             for (win in windowList) {
                 if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-                val pkg = win.root?.packageName?.toString() ?: continue
+                val pkg = runCatching { win.root?.packageName?.toString() }
+                    .onFailure { Log.w(TAG, "Skipping inaccessible window during refresh", it) }
+                    .getOrNull()
+                    ?: continue
                 if (pkg != packageName && pkg != SYSTEM_UI_PACKAGE) {
                     pkgs.add(pkg)
                 }
