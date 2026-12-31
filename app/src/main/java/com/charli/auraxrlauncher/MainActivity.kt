@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -199,8 +200,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun isPuckInputEvent(ev: MotionEvent): Boolean {
+        if (ev.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+            ev.isFromSource(InputDevice.SOURCE_MOUSE)
+        ) {
+            return true
+        }
+        val devName = ev.device?.name?.lowercase() ?: return false
+        return devName.contains("padxr") ||
+            devName.contains("iqs9150") ||
+            devName.contains("trackpad") ||
+            devName.contains("air mouse")
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (!isDispatchingSyntheticClick && laserEnabledState.value) {
+        if (!isDispatchingSyntheticClick && laserEnabledState.value && isPuckInputEvent(ev)) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touchDownX = ev.rawX
