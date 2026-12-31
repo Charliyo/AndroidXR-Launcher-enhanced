@@ -77,4 +77,35 @@ class TrustedWifiPolicyTest {
             TrustedWifiPolicy.decideAdbWifiAction(true, false, "\"vodafone47A6F2\"", list),
         )
     }
+
+    @Test
+    fun trustedVpnOverridesUntrustedOrNullWifi() {
+        val list = TrustedWifiPolicy.DEFAULT_TRUSTED_SSIDS
+        assertTrue(TrustedWifiPolicy.isTrustedVpnAddress("10.66.66.6"))
+        assertTrue(TrustedWifiPolicy.isTrustedVpnAddress("10.66.66.42"))
+        assertFalse(TrustedWifiPolicy.isTrustedVpnAddress("10.99.99.6"))
+        assertFalse(TrustedWifiPolicy.isTrustedVpnAddress("192.168.1.87"))
+        assertFalse(TrustedWifiPolicy.isTrustedVpnAddress(null))
+
+        // Trusted VPN on untrusted remote Wi-Fi -> ENABLE
+        assertEquals(
+            AdbWifiAction.ENABLE,
+            TrustedWifiPolicy.decideAdbWifiAction(true, true, "\"HotelWiFi\"", list, isTrustedVpn = true),
+        )
+        // Trusted VPN with null/unknown SSID -> ENABLE
+        assertEquals(
+            AdbWifiAction.ENABLE,
+            TrustedWifiPolicy.decideAdbWifiAction(true, true, null, list, isTrustedVpn = true),
+        )
+        // Untrusted Wi-Fi without VPN -> DISABLE
+        assertEquals(
+            AdbWifiAction.DISABLE,
+            TrustedWifiPolicy.decideAdbWifiAction(true, true, "\"HotelWiFi\"", list, isTrustedVpn = false),
+        )
+        // Feature disabled -> NO_OP even on trusted VPN
+        assertEquals(
+            AdbWifiAction.NO_OP,
+            TrustedWifiPolicy.decideAdbWifiAction(false, true, "\"HotelWiFi\"", list, isTrustedVpn = true),
+        )
+    }
 }

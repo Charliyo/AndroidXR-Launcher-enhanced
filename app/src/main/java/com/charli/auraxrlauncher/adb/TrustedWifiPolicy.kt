@@ -7,8 +7,9 @@ enum class AdbWifiAction {
 }
 
 /**
- * Pure JVM policy helper for trusted home Wi-Fi SSID matching and
- * deciding whether Wireless Debugging (`adb_wifi_enabled`) should be toggled.
+ * Pure JVM policy helper for trusted home Wi-Fi SSID matching, trusted VPN
+ * detection, and deciding whether Wireless Debugging (`adb_wifi_enabled`)
+ * should be toggled.
  */
 object TrustedWifiPolicy {
 
@@ -17,6 +18,10 @@ object TrustedWifiPolicy {
         "2.4G-vodafone040F5B_EXT",
         "5G-vodafone040F5B_EXT",
         "The OP",
+    )
+
+    val DEFAULT_TRUSTED_VPN_PREFIXES: List<String> = listOf(
+        "10.66.66.",
     )
 
     private const val UNKNOWN_SSID = "<unknown ssid>"
@@ -41,13 +46,27 @@ object TrustedWifiPolicy {
         }
     }
 
+    fun isTrustedVpnAddress(
+        ip: String?,
+        prefixes: Collection<String> = DEFAULT_TRUSTED_VPN_PREFIXES,
+    ): Boolean {
+        val trimmed = ip?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        return prefixes.any { prefix ->
+            val p = prefix.trim()
+            p.isNotEmpty() && trimmed.startsWith(p)
+        }
+    }
+
     fun decideAdbWifiAction(
         featureEnabled: Boolean,
         disableOnUntrusted: Boolean,
         rawSsid: String?,
         allowlist: Collection<String>,
+        isTrustedVpn: Boolean = false,
     ): AdbWifiAction {
         if (!featureEnabled) return AdbWifiAction.NO_OP
+        if (isTrustedVpn) return AdbWifiAction.ENABLE
         val ssid = normalizeSsid(rawSsid) ?: return AdbWifiAction.NO_OP
         return if (isTrustedSsid(ssid, allowlist)) {
             AdbWifiAction.ENABLE

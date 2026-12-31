@@ -19,6 +19,7 @@ class AutoAdbBootReceiver : BroadcastReceiver() {
         Log.i(TAG, "AutoAdbBootReceiver received action=$action")
 
         AutoWifiAdbManager.loadPrefs(appContext)
+        AutoWifiAdbManager.registerWifiMonitor(appContext)
         AutoWifiAdbManager.evaluateNow(appContext)
 
         if (action == Intent.ACTION_BOOT_COMPLETED) {

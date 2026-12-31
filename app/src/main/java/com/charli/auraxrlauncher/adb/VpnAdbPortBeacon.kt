@@ -1,0 +1,205 @@
+package com.charli.auraxrlauncher.adb
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.provider.Settings
+import android.util.Log
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.BindException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
+import java.nio.charset.StandardCharsets
+
+/**
+ * VPN-only Wireless Debugging TLS port discovery beacon.
+ *
+ * - Discovers `_adb-tls-connect._tcp` locally via `NsdManager` to capture the
+ *   active Wireless Debugging TLS port.
+ * - Binds a lightweight HTTP responder STRICTLY to the trusted VPN IP
+ *   (e.g. `10.66.66.6:5588`), never `0.0.0.0` or `wlan0`, so untrusted Wi-Fi
+ *   networks cannot query it.
+ */
+object VpnAdbPortBeacon {
+    private const val TAG = "AutoWifiAdb"
+    const val BEACON_PORT = 5588
+    private const val SERVICE_TYPE = "_adb-tls-connect._tcp."
+    private const val SETTING_ADB_WIFI_ENABLED = "adb_wifi_enabled"
+
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+
+    @Volatile
+    private var serverThread: Thread? = null
+
+    @Volatile
+    private var boundVpnIp: String? = null
+
+    @Volatile
+    private var currentTlsPort: Int = -1
+
+    @Volatile
+    private var nsdManager: NsdManager? = null
+
+    @Volatile
+    private var discoveryListener: NsdManager.DiscoveryListener? = null
+
+    @Synchronized
+    fun start(context: Context, vpnIp: String) {
+        val appContext = context.applicationContext
+        if (serverSocket != null && boundVpnIp == vpnIp) {
+            return
+        }
+        stop()
+
+        startNsdDiscovery(appContext)
+
+        val bindAddr = runCatching { InetAddress.getByName(vpnIp) }.getOrNull()
+        if (bindAddr == null) {
+            Log.w(TAG, "VpnAdbPortBeacon invalid VPN IP: $vpnIp")
+            return
+        }
+
+        val socket = try {
+            ServerSocket(BEACON_PORT, 8, bindAddr)
+        } catch (e: BindException) {
+            Log.i(TAG, "VpnAdbPortBeacon port $BEACON_PORT on $vpnIp already in use (sibling launcher)")
+            return
+        } catch (t: Throwable) {
+            Log.e(TAG, "VpnAdbPortBeacon failed to bind $vpnIp:$BEACON_PORT", t)
+            return
+        }
+
+        serverSocket = socket
+        boundVpnIp = vpnIp
+        val thread = Thread({
+            Log.i(TAG, "VpnAdbPortBeacon listening strictly on $vpnIp:$BEACON_PORT")
+            while (!socket.isClosed) {
+                val client = try {
+                    socket.accept()
+                } catch (_: SocketException) {
+                    break
+                } catch (t: Throwable) {
+                    Log.w(TAG, "VpnAdbPortBeacon accept error", t)
+                    continue
+                }
+                try {
+                    client.soTimeout = 2000
+                    // Drain request line gently if present.
+                    runCatching {
+                        val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII))
+                        reader.readLine()
+                    }
+                    val adbWifi = runCatching {
+                        Settings.Global.getInt(appContext.contentResolver, SETTING_ADB_WIFI_ENABLED, 0)
+                    }.getOrDefault(0)
+                    val body = buildString {
+                        append("adb_tls_port=").append(currentTlsPort).append('\n')
+                        append("vpn_ip=").append(vpnIp).append('\n')
+                        append("adb_wifi_enabled=").append(adbWifi).append('\n')
+                    }
+                    val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
+                    val response = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: text/plain; charset=utf-8\r\n")
+                        append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }.toByteArray(StandardCharsets.US_ASCII)
+                    val out = client.getOutputStream()
+                    out.write(response)
+                    out.write(bodyBytes)
+                    out.flush()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "VpnAdbPortBeacon client write error", t)
+                } finally {
+                    runCatching { client.close() }
+                }
+            }
+            Log.i(TAG, "VpnAdbPortBeacon stopped on $vpnIp:$BEACON_PORT")
+        }, "VpnAdbPortBeacon").apply {
+            isDaemon = true
+        }
+        serverThread = thread
+        thread.start()
+    }
+
+    @Synchronized
+    fun stop() {
+        val sock = serverSocket
+        serverSocket = null
+        boundVpnIp = null
+        serverThread = null
+        if (sock != null) {
+            runCatching { sock.close() }
+        }
+        stopNsdDiscovery()
+    }
+
+    private fun startNsdDiscovery(context: Context) {
+        if (discoveryListener != null) return
+        val mgr = context.getSystemService(NsdManager::class.java) ?: return
+        nsdManager = mgr
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
+                Log.w(TAG, "NSD startDiscovery failed ($errorCode) for $serviceType")
+            }
+
+            override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {
+                Log.w(TAG, "NSD stopDiscovery failed ($errorCode) for $serviceType")
+            }
+
+            override fun onDiscoveryStarted(serviceType: String?) {
+                Log.i(TAG, "NSD discovery started for $serviceType")
+            }
+
+            override fun onDiscoveryStopped(serviceType: String?) {
+                Log.i(TAG, "NSD discovery stopped for $serviceType")
+            }
+
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (serviceInfo.serviceType?.contains("_adb-tls-connect") != true) return
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    mgr.resolveService(
+                        serviceInfo,
+                        object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(info: NsdServiceInfo?, errorCode: Int) {
+                                Log.w(TAG, "NSD resolve failed ($errorCode)")
+                            }
+
+                            override fun onServiceResolved(info: NsdServiceInfo) {
+                                if (info.port > 0) {
+                                    currentTlsPort = info.port
+                                    Log.i(TAG, "VpnAdbPortBeacon discovered ADB TLS port=$currentTlsPort")
+                                }
+                            }
+                        },
+                    )
+                }.onFailure {
+                    Log.w(TAG, "NSD resolveService error", it)
+                }
+            }
+
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                // Keep last resolved port briefly unless overwritten by a new one.
+            }
+        }
+        runCatching {
+            mgr.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+            discoveryListener = listener
+        }.onFailure {
+            Log.w(TAG, "Failed to start NSD discovery for $SERVICE_TYPE", it)
+        }
+    }
+
+    private fun stopNsdDiscovery() {
+        val mgr = nsdManager
+        val listener = discoveryListener
+        discoveryListener = null
+        if (mgr != null && listener != null) {
+            runCatching { mgr.stopServiceDiscovery(listener) }
+        }
+    }
+}

@@ -39,6 +39,12 @@ object AutoWifiAdbManager {
     private val _isCurrentSsidTrusted = MutableStateFlow(false)
     val isCurrentSsidTrusted: StateFlow<Boolean> = _isCurrentSsidTrusted.asStateFlow()
 
+    private val _currentVpnIp = MutableStateFlow<String?>(null)
+    val currentVpnIp: StateFlow<String?> = _currentVpnIp.asStateFlow()
+
+    private val _isTrustedVpnActive = MutableStateFlow(false)
+    val isTrustedVpnActive: StateFlow<Boolean> = _isTrustedVpnActive.asStateFlow()
+
     private val _hasWriteSecureSettings = MutableStateFlow(false)
     val hasWriteSecureSettings: StateFlow<Boolean> = _hasWriteSecureSettings.asStateFlow()
 
@@ -53,6 +59,9 @@ object AutoWifiAdbManager {
 
     @Volatile
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var vpnCallback: ConnectivityManager.NetworkCallback? = null
 
     fun loadPrefs(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -133,6 +142,26 @@ object AutoWifiAdbManager {
         return TrustedWifiPolicy.normalizeSsid(legacySsid)
     }
 
+    fun readTrustedVpnIp(context: Context): String? {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return null
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val networks = cm.allNetworks
+            for (net in networks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                for (la in lp.linkAddresses) {
+                    val host = la.address?.hostAddress
+                    if (TrustedWifiPolicy.isTrustedVpnAddress(host)) {
+                        return@runCatching host
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
     fun evaluateNow(context: Context, capabilities: NetworkCapabilities? = null): AdbWifiAction {
         val appContext = context.applicationContext
         val canWriteSecure = appContext.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
@@ -152,26 +181,39 @@ object AutoWifiAdbManager {
         val trusted = TrustedWifiPolicy.isTrustedSsid(ssid, _trustedSsids.value)
         _isCurrentSsidTrusted.value = trusted
 
+        val vpnIp = readTrustedVpnIp(appContext)
+        _currentVpnIp.value = vpnIp
+        val trustedVpn = vpnIp != null
+        _isTrustedVpnActive.value = trustedVpn
+
         val action = TrustedWifiPolicy.decideAdbWifiAction(
             featureEnabled = _enabled.value,
             disableOnUntrusted = _disableOnUntrusted.value,
             rawSsid = ssid,
             allowlist = _trustedSsids.value,
+            isTrustedVpn = trustedVpn,
         )
+
+        val reason = if (trustedVpn) "Trusted VPN '$vpnIp'" else "SSID '$ssid'"
 
         when (action) {
             AdbWifiAction.ENABLE -> {
                 if (!canWriteSecure) {
-                    val msg = "Trusted '$ssid', missing WRITE_SECURE_SETTINGS"
+                    val msg = "$reason trusted, missing WRITE_SECURE_SETTINGS"
                     _lastStatusLog.value = msg
                     Log.w(TAG, msg)
+                    if (trustedVpn && currentAdbState) {
+                        VpnAdbPortBeacon.start(appContext, vpnIp!!)
+                    } else {
+                        VpnAdbPortBeacon.stop()
+                    }
                     return action
                 }
                 val ok = setAdbWifiSetting(appContext, enabled = true)
                 val msg = if (ok) {
-                    "SSID '$ssid' is trusted -> adb_wifi_enabled=1"
+                    "$reason is trusted -> adb_wifi_enabled=1"
                 } else {
-                    "Failed to enable adb_wifi_enabled for '$ssid'"
+                    "Failed to enable adb_wifi_enabled for $reason"
                 }
                 _lastStatusLog.value = msg
                 Log.i(TAG, msg)
@@ -181,6 +223,7 @@ object AutoWifiAdbManager {
                     val msg = "Untrusted '$ssid', missing WRITE_SECURE_SETTINGS"
                     _lastStatusLog.value = msg
                     Log.w(TAG, msg)
+                    VpnAdbPortBeacon.stop()
                     return action
                 }
                 val ok = setAdbWifiSetting(appContext, enabled = false)
@@ -195,13 +238,19 @@ object AutoWifiAdbManager {
             AdbWifiAction.NO_OP -> {
                 val msg = when {
                     !_enabled.value -> "Auto ADB disabled"
-                    ssid == null -> "No visible Wi-Fi SSID (waiting)"
+                    ssid == null -> "No visible Wi-Fi SSID or trusted VPN (waiting)"
                     !trusted -> "SSID '$ssid' untrusted (left as-is)"
                     else -> "No change"
                 }
                 _lastStatusLog.value = msg
                 Log.i(TAG, msg)
             }
+        }
+
+        if (vpnIp != null && _adbWifiEnabledState.value) {
+            VpnAdbPortBeacon.start(appContext, vpnIp)
+        } else {
+            VpnAdbPortBeacon.stop()
         }
         return action
     }
@@ -219,43 +268,77 @@ object AutoWifiAdbManager {
     }
 
     fun registerWifiMonitor(context: Context) {
-        if (networkCallback != null) return
         val appContext = context.applicationContext
         val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return
 
-        val callback = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
-            override fun onAvailable(network: Network) {
-                evaluateNow(appContext, cm.getNetworkCapabilities(network))
+        if (networkCallback == null) {
+            val callback = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onAvailable(network: Network) {
+                    evaluateNow(appContext, cm.getNetworkCapabilities(network))
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    evaluateNow(appContext, networkCapabilities)
+                }
+
+                override fun onLost(network: Network) {
+                    _currentSsid.value = null
+                    _isCurrentSsidTrusted.value = false
+                    _lastStatusLog.value = "Wi-Fi lost (holding state during roam)"
+                }
             }
 
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                evaluateNow(appContext, networkCapabilities)
-            }
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
 
-            override fun onLost(network: Network) {
-                _currentSsid.value = null
-                _isCurrentSsidTrusted.value = false
-                _lastStatusLog.value = "Wi-Fi lost (holding state during roam)"
+            runCatching {
+                cm.registerNetworkCallback(request, callback)
+                networkCallback = callback
+                Log.i(TAG, "Registered trusted Wi-Fi monitor")
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to register Wi-Fi monitor", err)
             }
         }
 
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
+        if (vpnCallback == null) {
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    evaluateNow(appContext)
+                }
 
-        runCatching {
-            cm.registerNetworkCallback(request, callback)
-            networkCallback = callback
-            Log.i(TAG, "Registered trusted Wi-Fi monitor")
-        }.onFailure { err ->
-            Log.e(TAG, "Failed to register Wi-Fi monitor", err)
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
+                    evaluateNow(appContext)
+                }
+
+                override fun onLost(network: Network) {
+                    evaluateNow(appContext)
+                }
+            }
+            val vpnRequest = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            runCatching {
+                cm.registerNetworkCallback(vpnRequest, cb)
+                vpnCallback = cb
+                Log.i(TAG, "Registered trusted VPN monitor")
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to register VPN monitor", err)
+            }
         }
     }
 
     fun unregisterWifiMonitor(context: Context) {
-        val cb = networkCallback ?: return
-        networkCallback = null
         val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
-        runCatching { cm?.unregisterNetworkCallback(cb) }
+        networkCallback?.let { cb ->
+            networkCallback = null
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        vpnCallback?.let { cb ->
+            vpnCallback = null
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        VpnAdbPortBeacon.stop()
     }
 }
