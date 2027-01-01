@@ -28,14 +28,7 @@ object VpnAdbPortBeacon {
     private const val SERVICE_TYPE = "_adb-tls-connect._tcp."
     private const val SETTING_ADB_WIFI_ENABLED = "adb_wifi_enabled"
 
-    @Volatile
-    private var serverSocket: ServerSocket? = null
-
-    @Volatile
-    private var serverThread: Thread? = null
-
-    @Volatile
-    private var boundVpnIp: String? = null
+    private val boundSockets = LinkedHashMap<String, ServerSocket>()
 
     @Volatile
     private var currentTlsPort: Int = -1
@@ -53,42 +46,63 @@ object VpnAdbPortBeacon {
     private var lastRestartMs: Long = 0L
 
     @Synchronized
-    fun start(context: Context, vpnIp: String) {
-        val appContext = context.applicationContext
-        if (serverSocket != null && boundVpnIp == vpnIp) {
+    fun start(context: Context, bindIp: String) {
+        start(context, setOf(bindIp))
+    }
+
+    @Synchronized
+    fun start(context: Context, bindIps: Set<String>) {
+        if (bindIps.isEmpty()) {
+            stop()
             return
         }
-        stop()
+        val appContext = context.applicationContext
+
+        // Close sockets for interfaces that are no longer trusted or present.
+        val stale = boundSockets.keys.filter { it !in bindIps }
+        for (ip in stale) {
+            boundSockets.remove(ip)?.let { sock ->
+                runCatching { sock.close() }
+                Log.i(TAG, "VpnAdbPortBeacon closed listener on $ip:$BEACON_PORT")
+            }
+        }
 
         startNsdDiscovery(appContext)
 
-        val bindAddr = runCatching { InetAddress.getByName(vpnIp) }.getOrNull()
+        for (ip in bindIps) {
+            val existing = boundSockets[ip]
+            if (existing != null && !existing.isClosed) continue
+            bindSingleInterface(appContext, ip)
+        }
+    }
+
+    private fun bindSingleInterface(appContext: Context, ip: String) {
+        val bindAddr = runCatching { InetAddress.getByName(ip) }.getOrNull()
         if (bindAddr == null) {
-            Log.w(TAG, "VpnAdbPortBeacon invalid VPN IP: $vpnIp")
+            Log.w(TAG, "VpnAdbPortBeacon invalid bind IP: $ip")
             return
         }
 
         val socket = try {
             ServerSocket(BEACON_PORT, 8, bindAddr)
         } catch (e: BindException) {
-            Log.i(TAG, "VpnAdbPortBeacon port $BEACON_PORT on $vpnIp already in use (sibling launcher)")
+            Log.i(TAG, "VpnAdbPortBeacon port $BEACON_PORT on $ip already in use (sibling launcher)")
             return
         } catch (t: Throwable) {
-            Log.e(TAG, "VpnAdbPortBeacon failed to bind $vpnIp:$BEACON_PORT", t)
+            Log.e(TAG, "VpnAdbPortBeacon failed to bind $ip:$BEACON_PORT", t)
             return
         }
 
-        serverSocket = socket
-        boundVpnIp = vpnIp
+        boundSockets[ip] = socket
         val thread = Thread({
-            Log.i(TAG, "VpnAdbPortBeacon listening strictly on $vpnIp:$BEACON_PORT")
+            Log.i(TAG, "VpnAdbPortBeacon listening strictly on $ip:$BEACON_PORT")
             while (!socket.isClosed) {
                 val client = try {
                     socket.accept()
                 } catch (_: SocketException) {
                     break
                 } catch (t: Throwable) {
-                    Log.w(TAG, "VpnAdbPortBeacon accept error", t)
+                    Log.w(TAG, "VpnAdbPortBeacon accept error on $ip", t)
                     continue
                 }
                 try {
@@ -108,7 +122,8 @@ object VpnAdbPortBeacon {
                     }.getOrDefault(0)
                     val body = buildString {
                         append("adb_tls_port=").append(currentTlsPort).append('\n')
-                        append("vpn_ip=").append(vpnIp).append('\n')
+                        append("bind_ip=").append(ip).append('\n')
+                        append("vpn_ip=").append(ip).append('\n')
                         append("adb_wifi_enabled=").append(adbWifi).append('\n')
                     }
                     val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
@@ -123,28 +138,24 @@ object VpnAdbPortBeacon {
                     out.write(bodyBytes)
                     out.flush()
                 } catch (t: Throwable) {
-                    Log.w(TAG, "VpnAdbPortBeacon client write error", t)
+                    Log.w(TAG, "VpnAdbPortBeacon client write error on $ip", t)
                 } finally {
                     runCatching { client.close() }
                 }
             }
-            Log.i(TAG, "VpnAdbPortBeacon stopped on $vpnIp:$BEACON_PORT")
-        }, "VpnAdbPortBeacon").apply {
+            Log.i(TAG, "VpnAdbPortBeacon stopped on $ip:$BEACON_PORT")
+        }, "VpnAdbPortBeacon-$ip").apply {
             isDaemon = true
         }
-        serverThread = thread
         thread.start()
     }
 
     @Synchronized
     fun stop() {
-        val sock = serverSocket
-        serverSocket = null
-        boundVpnIp = null
-        serverThread = null
-        if (sock != null) {
+        for ((_, sock) in boundSockets) {
             runCatching { sock.close() }
         }
+        boundSockets.clear()
         stopNsdDiscovery()
     }
 

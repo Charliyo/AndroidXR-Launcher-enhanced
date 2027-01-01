@@ -11,6 +11,7 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.provider.Settings
 import android.util.Log
+import java.net.Inet4Address
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -162,6 +163,27 @@ object AutoWifiAdbManager {
         }.getOrNull()
     }
 
+    fun readWifiIpv4Address(context: Context): String? {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return null
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val networks = cm.allNetworks
+            for (net in networks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                for (la in lp.linkAddresses) {
+                    val addr = la.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val host = addr.hostAddress
+                        if (!host.isNullOrBlank()) return@runCatching host
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
     fun evaluateNow(context: Context, capabilities: NetworkCapabilities? = null): AdbWifiAction {
         val appContext = context.applicationContext
         val canWriteSecure = appContext.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
@@ -186,6 +208,8 @@ object AutoWifiAdbManager {
         val trustedVpn = vpnIp != null
         _isTrustedVpnActive.value = trustedVpn
 
+        val wifiIp = readWifiIpv4Address(appContext)
+
         val action = TrustedWifiPolicy.decideAdbWifiAction(
             featureEnabled = _enabled.value,
             disableOnUntrusted = _disableOnUntrusted.value,
@@ -202,11 +226,13 @@ object AutoWifiAdbManager {
                     val msg = "$reason trusted, missing WRITE_SECURE_SETTINGS"
                     _lastStatusLog.value = msg
                     Log.w(TAG, msg)
-                    if (trustedVpn && currentAdbState) {
-                        VpnAdbPortBeacon.start(appContext, vpnIp!!)
-                    } else {
-                        VpnAdbPortBeacon.stop()
-                    }
+                    val fallbackIps = TrustedWifiPolicy.computeTrustedBeaconIps(
+                        adbWifiEnabled = currentAdbState,
+                        isTrustedSsid = trusted,
+                        wifiIpv4 = wifiIp,
+                        trustedVpnIp = vpnIp,
+                    )
+                    VpnAdbPortBeacon.start(appContext, fallbackIps)
                     return action
                 }
                 val ok = setAdbWifiSetting(appContext, enabled = true)
@@ -247,11 +273,13 @@ object AutoWifiAdbManager {
             }
         }
 
-        if (vpnIp != null && _adbWifiEnabledState.value) {
-            VpnAdbPortBeacon.start(appContext, vpnIp)
-        } else {
-            VpnAdbPortBeacon.stop()
-        }
+        val beaconIps = TrustedWifiPolicy.computeTrustedBeaconIps(
+            adbWifiEnabled = _adbWifiEnabledState.value,
+            isTrustedSsid = trusted,
+            wifiIpv4 = wifiIp,
+            trustedVpnIp = vpnIp,
+        )
+        VpnAdbPortBeacon.start(appContext, beaconIps)
         return action
     }
 
@@ -281,10 +309,15 @@ object AutoWifiAdbManager {
                     evaluateNow(appContext, networkCapabilities)
                 }
 
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
+                    evaluateNow(appContext, cm.getNetworkCapabilities(network))
+                }
+
                 override fun onLost(network: Network) {
                     _currentSsid.value = null
                     _isCurrentSsidTrusted.value = false
                     _lastStatusLog.value = "Wi-Fi lost (holding state during roam)"
+                    evaluateNow(appContext)
                 }
             }
 

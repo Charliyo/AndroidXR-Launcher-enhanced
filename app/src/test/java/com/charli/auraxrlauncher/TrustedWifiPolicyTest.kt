@@ -108,4 +108,68 @@ class TrustedWifiPolicyTest {
             TrustedWifiPolicy.decideAdbWifiAction(false, true, "\"HotelWiFi\"", list, isTrustedVpn = true),
         )
     }
+
+    @Test
+    fun computeTrustedBeaconIpsAllowsOnlyTrustedInterfaces() {
+        // Trusted home Wi-Fi only
+        assertEquals(
+            setOf("192.168.1.87"),
+            TrustedWifiPolicy.computeTrustedBeaconIps(
+                adbWifiEnabled = true,
+                isTrustedSsid = true,
+                wifiIpv4 = "192.168.1.87",
+                trustedVpnIp = null,
+            ),
+        )
+        // Untrusted Wi-Fi + trusted VPN -> VPN IP ONLY
+        assertEquals(
+            setOf("10.66.66.6"),
+            TrustedWifiPolicy.computeTrustedBeaconIps(
+                adbWifiEnabled = true,
+                isTrustedSsid = false,
+                wifiIpv4 = "172.20.10.5",
+                trustedVpnIp = "10.66.66.6",
+            ),
+        )
+        // Trusted home Wi-Fi + trusted VPN -> BOTH
+        assertEquals(
+            setOf("10.66.66.6", "192.168.1.87"),
+            TrustedWifiPolicy.computeTrustedBeaconIps(
+                adbWifiEnabled = true,
+                isTrustedSsid = true,
+                wifiIpv4 = "192.168.1.87",
+                trustedVpnIp = "10.66.66.6",
+            ),
+        )
+        // Untrusted Wi-Fi, no VPN -> EMPTY
+        assertEquals(
+            emptySet<String>(),
+            TrustedWifiPolicy.computeTrustedBeaconIps(
+                adbWifiEnabled = true,
+                isTrustedSsid = false,
+                wifiIpv4 = "172.20.10.5",
+                trustedVpnIp = null,
+            ),
+        )
+        // ADB over Wi-Fi disabled -> EMPTY
+        assertEquals(
+            emptySet<String>(),
+            TrustedWifiPolicy.computeTrustedBeaconIps(
+                adbWifiEnabled = false,
+                isTrustedSsid = true,
+                wifiIpv4 = "192.168.1.87",
+                trustedVpnIp = "10.66.66.6",
+            ),
+        )
+        // Reject wildcard / loopback
+        assertEquals(
+            emptySet<String>(),
+            TrustedWifiPolicy.computeTrustedBeaconIps(
+                adbWifiEnabled = true,
+                isTrustedSsid = true,
+                wifiIpv4 = "0.0.0.0",
+                trustedVpnIp = null,
+            ),
+        )
+    }
 }

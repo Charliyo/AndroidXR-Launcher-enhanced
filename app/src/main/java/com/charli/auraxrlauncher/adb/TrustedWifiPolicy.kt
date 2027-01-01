@@ -76,4 +76,31 @@ object TrustedWifiPolicy {
             AdbWifiAction.NO_OP
         }
     }
+
+    /**
+     * Returns the exact local IPv4 addresses on which the `:5588` ADB port beacon
+     * is allowed to bind:
+     * - The WireGuard VPN IP (e.g. `10.66.66.6`) whenever a trusted VPN is active.
+     * - The Wi-Fi IPv4 address (e.g. `192.168.1.87`) STRICTLY when connected to an
+     *   allowlisted home Wi-Fi SSID.
+     * Never returns `0.0.0.0`, loopback, or an untrusted Wi-Fi IP.
+     */
+    fun computeTrustedBeaconIps(
+        adbWifiEnabled: Boolean,
+        isTrustedSsid: Boolean,
+        wifiIpv4: String?,
+        trustedVpnIp: String?,
+    ): Set<String> {
+        if (!adbWifiEnabled) return emptySet()
+        val result = LinkedHashSet<String>()
+        val vpn = trustedVpnIp?.trim().orEmpty()
+        if (isTrustedVpnAddress(vpn)) {
+            result.add(vpn)
+        }
+        val wifi = wifiIpv4?.trim().orEmpty()
+        if (isTrustedSsid && wifi.isNotEmpty() && wifi != "0.0.0.0" && !wifi.startsWith("127.")) {
+            result.add(wifi)
+        }
+        return result
+    }
 }
